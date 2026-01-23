@@ -1,6 +1,8 @@
 mod index;
 mod search;
 
+pub use search::apply_parameters;
+
 use std::ops::Deref as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};

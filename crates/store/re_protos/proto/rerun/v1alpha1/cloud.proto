@@ -686,9 +686,7 @@ message GetTableSchemaResponse {
 
 message ScanTableRequest {
   rerun.common.v1alpha1.EntryId table_id = 1;
-  // TODO(jleibs): support ScanParameters iff we can plumb them into Datafusion TableProvider
-  // Otherwise, just wait for Arrow Flight
-  //rerun.common.v1alpha1.ScanParameters scan_parameters = 2;
+  rerun.common.v1alpha1.ScanParameters scan_parameters = 2;
 }
 
 message ScanTableResponse {

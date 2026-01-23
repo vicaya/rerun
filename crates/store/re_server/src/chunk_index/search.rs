@@ -86,7 +86,7 @@ pub async fn search_index(
 }
 
 // Borrowed from redap's ScannerExt
-async fn apply_parameters(
+pub async fn apply_parameters(
     scanner: &mut lance::dataset::scanner::Scanner,
     parameters: ScanParameters,
 ) -> Result<(), StoreError> {

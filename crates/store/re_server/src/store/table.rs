@@ -115,6 +115,11 @@ impl Table {
         }
     }
 
+    /// Returns a reference to the underlying table type.
+    pub fn table_type(&self) -> &TableType {
+        &self.table
+    }
+
     async fn write_table_provider(
         &self,
         rb: RecordBatch,
