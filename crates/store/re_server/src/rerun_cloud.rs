@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::entrypoint::NamedPath;
-use crate::store::{ChunkKey, Dataset, InMemoryStore, Table};
+use crate::store::{ChunkKey, Dataset, InMemoryStore, Table, TableType};
 use ahash::HashMap;
 use arrow::array::BinaryArray;
 use arrow::record_batch::RecordBatch;
@@ -35,7 +35,7 @@ use re_protos::cloud::v1alpha1::{
     ScanTableResponse,
 };
 use re_protos::common::v1alpha1::TaskId;
-use re_protos::common::v1alpha1::ext::{IfDuplicateBehavior, SegmentId};
+use re_protos::common::v1alpha1::ext::{IfDuplicateBehavior, ScanParameters, SegmentId};
 use re_protos::headers::RerunHeadersExtractorExt as _;
 use re_protos::missing_field;
 use tokio_stream::StreamExt as _;
@@ -1432,7 +1432,9 @@ impl RerunCloudService for RerunCloudHandler {
         request: tonic::Request<re_protos::cloud::v1alpha1::ScanTableRequest>,
     ) -> Result<tonic::Response<Self::ScanTableStream>, Status> {
         let store = self.store.read().await;
-        let Some(entry_id) = request.into_inner().table_id else {
+        let req = request.into_inner();
+
+        let Some(entry_id) = req.table_id else {
             return Err(Status::not_found("Table ID not specified in request"));
         };
         let entry_id = entry_id.try_into()?;
@@ -1441,7 +1443,118 @@ impl RerunCloudService for RerunCloudHandler {
             .table(entry_id)
             .ok_or_else(|| Status::not_found(format!("Entry with ID {entry_id} not found")))?;
 
+        // Parse scan parameters if provided
+        let scan_parameters: Option<ScanParameters> = req
+            .scan_parameters
+            .map(|sp| sp.try_into())
+            .transpose()
+            .map_err(|err| Status::invalid_argument(format!("Invalid scan parameters: {err}")))?;
+
+        cfg_if! {
+            if #[cfg(feature = "lance")] {
+                // For Lance datasets with scan parameters, use native Lance scanning
+                if let (TableType::LanceDataset(dataset), Some(params)) = (table.table_type(), scan_parameters.clone()) {
+                    let mut scanner = dataset.scan();
+                    crate::chunk_index::apply_parameters(&mut scanner, params)
+                        .await
+                        .map_err(|err| Status::internal(format!("failed to apply scan parameters: {err:#}")))?;
+
+                    let stream = scanner
+                        .try_into_stream()
+                        .await
+                        .map_err(|err| Status::internal(format!("failed to create scan stream: {err:#}")))?;
+
+                    let resp_stream = futures::StreamExt::map(stream, |batch| {
+                        let batch = batch.map_err(|err| tonic::Status::from_error(Box::new(err)))?;
+                        Ok(ScanTableResponse {
+                            dataframe_part: Some(batch.into()),
+                        })
+                    });
+
+                    return Ok(tonic::Response::new(
+                        Box::pin(resp_stream) as Self::ScanTableStream
+                    ));
+                }
+            }
+        }
+
+        // For DataFusion tables or when no scan parameters are provided, use DataFusion
         let ctx = SessionContext::default();
+
+        // If we have scan parameters, apply them through DataFusion
+        if let Some(params) = scan_parameters {
+            ctx.register_table("__scan_table__", table.provider())
+                .map_err(|err| Status::internal(format!("failed to register table: {err:#}")))?;
+
+            let mut dataframe = ctx
+                .table("__scan_table__")
+                .await
+                .map_err(|err| Status::internal(format!("failed to get table: {err:#}")))?;
+
+            // Apply column projection
+            if !params.columns.is_empty() {
+                let cols: Vec<_> = params.columns.iter().map(|c| datafusion::prelude::col(c)).collect();
+                dataframe = dataframe
+                    .select(cols)
+                    .map_err(|err| Status::internal(format!("failed to apply column projection: {err:#}")))?;
+            }
+
+            // Apply filter using SQL
+            if let Some(ref filter) = params.filter {
+                if !filter.is_empty() {
+                    // Use SQL-based filtering via a wrapped query
+                    let df_schema = dataframe.schema().clone();
+                    let filter_expr = ctx
+                        .parse_sql_expr(filter, &df_schema)
+                        .map_err(|err| Status::invalid_argument(format!("failed to parse filter expression: {err:#}")))?;
+                    dataframe = dataframe
+                        .filter(filter_expr)
+                        .map_err(|err| Status::internal(format!("failed to apply filter: {err:#}")))?;
+                }
+            }
+
+            // Apply ordering
+            if !params.order_by.is_empty() {
+                let sort_exprs: Vec<_> = params
+                    .order_by
+                    .iter()
+                    .map(|ob| {
+                        datafusion::prelude::col(&ob.column_name)
+                            .sort(!ob.descending, !ob.nulls_last)
+                    })
+                    .collect();
+                dataframe = dataframe
+                    .sort(sort_exprs)
+                    .map_err(|err| Status::internal(format!("failed to apply sort: {err:#}")))?;
+            }
+
+            // Apply limit and offset
+            if params.limit_offset.is_some() || params.limit_len.is_some() {
+                let skip = params.limit_offset.unwrap_or(0) as usize;
+                let fetch = params.limit_len.map(|l| l as usize);
+                dataframe = dataframe
+                    .limit(skip, fetch)
+                    .map_err(|err| Status::internal(format!("failed to apply limit: {err:#}")))?;
+            }
+
+            let stream = dataframe
+                .execute_stream()
+                .await
+                .map_err(|err| Status::internal(format!("failed to execute query: {err:#}")))?;
+
+            let resp_stream = stream.map(|batch| {
+                let batch = batch.map_err(|err| tonic::Status::from_error(Box::new(err)))?;
+                Ok(ScanTableResponse {
+                    dataframe_part: Some(batch.into()),
+                })
+            });
+
+            return Ok(tonic::Response::new(
+                Box::pin(resp_stream) as Self::ScanTableStream
+            ));
+        }
+
+        // No scan parameters - use simple scan
         let plan = table
             .provider()
             .scan(&ctx.state(), None, &[], None)

@@ -932,13 +932,12 @@ impl ::prost::Name for GetTableSchemaResponse {
         "/rerun.cloud.v1alpha1.GetTableSchemaResponse".into()
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ScanTableRequest {
-    /// TODO(jleibs): support ScanParameters iff we can plumb them into Datafusion TableProvider
-    /// Otherwise, just wait for Arrow Flight
-    /// rerun.common.v1alpha1.ScanParameters scan_parameters = 2;
     #[prost(message, optional, tag = "1")]
     pub table_id: ::core::option::Option<super::super::common::v1alpha1::EntryId>,
+    #[prost(message, optional, tag = "2")]
+    pub scan_parameters: ::core::option::Option<super::super::common::v1alpha1::ScanParameters>,
 }
 impl ::prost::Name for ScanTableRequest {
     const NAME: &'static str = "ScanTableRequest";

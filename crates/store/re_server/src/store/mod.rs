@@ -13,5 +13,5 @@ pub use self::error::Error;
 pub use self::in_memory_store::InMemoryStore;
 pub use self::layer::Layer;
 pub use self::segment::Segment;
-pub use self::table::Table;
+pub use self::table::{Table, TableType};
 pub use self::tracked::Tracked;

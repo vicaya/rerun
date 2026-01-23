@@ -32,6 +32,7 @@ pub async fn list_entries_table(service: impl RerunCloudService) {
 
     let scan_request = ScanTableRequest {
         table_id: Some(entries_table_id.into()),
+        scan_parameters: None,
     };
 
     let table_resp: Vec<_> = service
@@ -112,6 +113,7 @@ async fn snapshot_entries_table(service: &impl RerunCloudService, snapshot_name:
     let entries_resp: Vec<_> = service
         .scan_table(tonic::Request::new(ScanTableRequest {
             table_id: Some(entries_table_id.into()),
+            scan_parameters: None,
         }))
         .await
         .expect("Failed to scan table")

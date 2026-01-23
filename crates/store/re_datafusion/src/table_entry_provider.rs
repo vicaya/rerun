@@ -149,6 +149,7 @@ impl GrpcStreamToTable for TableEntryTableProvider {
     ) -> DataFusionResult<tonic::Response<tonic::Streaming<Self::GrpcStreamData>>> {
         let request = ScanTableRequest {
             table_id: Some(self.table_id().await?.into()),
+            scan_parameters: None,
         };
 
         let mut client = self.client.clone();
