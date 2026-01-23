@@ -20,6 +20,7 @@ async fn get_table_batches(
 ) -> Vec<RecordBatch> {
     let scan_request = ScanTableRequest {
         table_id: Some(entry.id.into()),
+        scan_parameters: None,
     };
 
     let table_resp: Vec<_> = service
