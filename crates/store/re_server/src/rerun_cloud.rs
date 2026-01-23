@@ -1493,7 +1493,7 @@ impl RerunCloudService for RerunCloudHandler {
 
             // Apply column projection
             if !params.columns.is_empty() {
-                let cols: Vec<_> = params.columns.iter().map(|c| datafusion::prelude::col(format!("{c:?}").as_str())).collect();
+                let cols: Vec<_> = params.columns.iter().map(|c| datafusion::prelude::col(c)).collect();
                 dataframe = dataframe
                     .select(cols)
                     .map_err(|err| Status::internal(format!("failed to apply column projection: {err:#}")))?;
@@ -1519,7 +1519,7 @@ impl RerunCloudService for RerunCloudHandler {
                     .order_by
                     .iter()
                     .map(|ob| {
-                        datafusion::prelude::col(format!("{:?}", ob.column_name).as_str())
+                        datafusion::prelude::col(&ob.column_name)
                             .sort(!ob.descending, !ob.nulls_last)
                     })
                     .collect();
