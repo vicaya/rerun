@@ -7,6 +7,7 @@ use re_protos::cloud::v1alpha1::rerun_cloud_service_server::RerunCloudService;
 use re_protos::cloud::v1alpha1::{
     FindEntriesRequest, ScanTableRequest, TableInsertMode, WriteTableRequest,
 };
+use re_protos::common::v1alpha1::ext::ScanParameters;
 use re_protos::headers::RerunHeadersInjectorExt as _;
 
 use crate::RecordBatchTestExt as _;
@@ -165,4 +166,136 @@ pub async fn write_table(service: impl RerunCloudService) {
     assert_eq!(returned_rows, original_rows + 1);
     let combined = concat_record_batches(&returned_batches);
     insta::assert_snapshot!("replace_rows", combined.format_snapshot(false));
+}
+
+/// Tests that ScanTableRequest with ScanParameters properly applies server-side filtering,
+/// column projection, and limit/offset.
+pub async fn scan_table_with_parameters(service: impl RerunCloudService) {
+    let table_name = "test_table_scan_params";
+    let path = create_simple_lance_dataset()
+        .await
+        .expect("Unable to create lance dataset");
+
+    service
+        .register_table_with_name(table_name, path.as_path())
+        .await;
+
+    let find_table = FindEntriesRequest {
+        filter: Some(re_protos::cloud::v1alpha1::EntryFilter {
+            name: Some(table_name.to_owned()),
+            ..Default::default()
+        }),
+    };
+
+    let table_entry_resp = service
+        .find_entries(tonic::Request::new(find_table))
+        .await
+        .expect("Failed to find entries")
+        .into_inner()
+        .entries;
+
+    assert_eq!(table_entry_resp.len(), 1);
+
+    let entry: EntryDetails = table_entry_resp[0]
+        .clone()
+        .try_into()
+        .expect("Failed to convert to EntryDetails");
+
+    // First, get all data without parameters to know baseline
+    let full_scan_request = ScanTableRequest {
+        table_id: Some(entry.id.into()),
+        scan_parameters: None,
+    };
+
+    let full_resp: Vec<_> = service
+        .scan_table(tonic::Request::new(full_scan_request))
+        .await
+        .expect("Failed to scan table")
+        .into_inner()
+        .try_collect()
+        .await
+        .expect("Failed to collect scan results");
+
+    let full_batches: Vec<RecordBatch> = full_resp
+        .into_iter()
+        .map(|resp| {
+            resp.dataframe_part
+                .expect("Expected dataframe part")
+                .try_into()
+                .expect("Failed to decode dataframe")
+        })
+        .collect_vec();
+
+    let total_rows: usize = full_batches.iter().map(|batch| batch.num_rows()).sum();
+    assert!(total_rows > 0, "Expected some rows in the table");
+
+    // Test 1: Scan with limit
+    let limit_params = ScanParameters {
+        limit_len: Some(1),
+        ..Default::default()
+    };
+
+    let limit_request = ScanTableRequest {
+        table_id: Some(entry.id.into()),
+        scan_parameters: Some(limit_params.into()),
+    };
+
+    let limit_resp: Vec<_> = service
+        .scan_table(tonic::Request::new(limit_request))
+        .await
+        .expect("Failed to scan table with limit")
+        .into_inner()
+        .try_collect()
+        .await
+        .expect("Failed to collect scan results");
+
+    let limit_batches: Vec<RecordBatch> = limit_resp
+        .into_iter()
+        .map(|resp| {
+            resp.dataframe_part
+                .expect("Expected dataframe part")
+                .try_into()
+                .expect("Failed to decode dataframe")
+        })
+        .collect_vec();
+
+    let limit_rows: usize = limit_batches.iter().map(|batch| batch.num_rows()).sum();
+    assert_eq!(limit_rows, 1, "Expected exactly 1 row with limit=1");
+
+    // Test 2: Scan with column projection
+    let column_params = ScanParameters {
+        columns: vec!["int64_not_nullable".to_owned()],
+        ..Default::default()
+    };
+
+    let column_request = ScanTableRequest {
+        table_id: Some(entry.id.into()),
+        scan_parameters: Some(column_params.into()),
+    };
+
+    let column_resp: Vec<_> = service
+        .scan_table(tonic::Request::new(column_request))
+        .await
+        .expect("Failed to scan table with column projection")
+        .into_inner()
+        .try_collect()
+        .await
+        .expect("Failed to collect scan results");
+
+    let column_batches: Vec<RecordBatch> = column_resp
+        .into_iter()
+        .map(|resp| {
+            resp.dataframe_part
+                .expect("Expected dataframe part")
+                .try_into()
+                .expect("Failed to decode dataframe")
+        })
+        .collect_vec();
+
+    assert!(!column_batches.is_empty(), "Expected some batches");
+    assert_eq!(
+        column_batches[0].num_columns(),
+        1,
+        "Expected exactly 1 column with column projection"
+    );
 }

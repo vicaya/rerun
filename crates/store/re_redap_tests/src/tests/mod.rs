@@ -83,5 +83,6 @@ define_redap_tests! {
     rrd_manifest::simple_dataset_rrd_manifest,
     update_entry::update_entry_bumps_timestamp,
     update_entry::update_entry_tests,
-    write_table::write_table
+    write_table::write_table,
+    write_table::scan_table_with_parameters
 }
